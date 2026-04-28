@@ -1,3 +1,4 @@
 Requests==2.33.0
+pymupdf
 textstat==0.7.4
 transformers==4.47.0

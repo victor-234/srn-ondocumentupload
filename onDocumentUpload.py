@@ -1,10 +1,15 @@
 
-import requests, re, json
+import re, json
 from collections import Counter
- 
+from pathlib import Path
+
+from extractPages import extract_pages
+
 from transformers import pipeline, AutoTokenizer
 from textstat import gunning_fog
 from datetime import datetime
+
+_DIR = Path(__file__).parent
 
 DOCUMENT_ID = '6143b7ac-63a8-44c3-894a-b13225726009'
 
@@ -12,44 +17,7 @@ PDFPAGE_SUST_START = 12
 PDFPAGE_SUST_END = 25
 
 
-# ----- Create sentences and clean text -----------------------------------------------------------
-
-def clean_and_split(pages: list[str]) -> list[str]:
-    """Clean markdown and split into sentences from a list of pages."""
-    sentences = []
-    for p_no, page in enumerate(pages):
-        text = clean_markdown(page)
-        sentences.extend([(p_no + 1, s_no, sentence) for s_no, sentence in enumerate(split_text_to_sentences(text))])
-    return sentences
-
-
-def clean_markdown(text: str) -> str:
-    """Remove markdown syntax, leaving plain text."""
-    # Remove code blocks (fenced and indented)
-    text = re.sub(r'```[\s\S]*?```', '', text)
-    text = re.sub(r'`[^`]+`', '', text)
-    # Remove HTML tags
-    text = re.sub(r'<[^>]+>', '', text)
-    # Remove images before links (![alt](url))
-    text = re.sub(r'!\[([^\]]*)\]\([^\)]*\)', '', text)
-    # Unwrap links, keeping display text ([text](url) → text)
-    text = re.sub(r'\[([^\]]+)\]\([^\)]*\)', r'\1', text)
-    # Remove headings markers
-    text = re.sub(r'^#{1,6}\s+', '', text, flags=re.MULTILINE)
-    # Remove bold/italic markers
-    text = re.sub(r'(\*{1,3}|_{1,3})(.*?)\1', r'\2', text)
-    # Remove blockquotes
-    text = re.sub(r'^\s*>\s?', '', text, flags=re.MULTILINE)
-    # Remove horizontal rules
-    text = re.sub(r'^\s*[-*_]{3,}\s*$', '', text, flags=re.MULTILINE)
-    # Remove list markers (unordered and ordered)
-    text = re.sub(r'^\s*[-*+]\s+', '', text, flags=re.MULTILINE)
-    text = re.sub(r'^\s*\d+\.\s+', '', text, flags=re.MULTILINE)
-    # Collapse whitespace
-    text = re.sub(r'\n{2,}', ' ', text)
-    text = re.sub(r'\s+', ' ', text)
-    return text.strip()
-
+# ----- Create sentences --------------------------------------------------------------------------
 
 def split_text_to_sentences(text: str) -> list[str]:
     """Split plain text into sentences."""
@@ -60,11 +28,10 @@ def split_text_to_sentences(text: str) -> list[str]:
 
 
 def create_sentences(document_id: str) -> list:
-    """Creates the sentences from the raw pages"""
-    pages_raw = requests.get(f'https://api.srnav.com/documents/{document_id}/pages').json()
-    pages = [x['content'] for x in pages_raw]
-    sents = clean_and_split(pages)
-    return sents
+    sentences = []
+    for p_no, page in enumerate(extract_pages(document_id)):
+        sentences.extend([(p_no + 1, s_no, s) for s_no, s in enumerate(split_text_to_sentences(page['content']))])
+    return sentences
 
 
 # ----- Classify with BERT ------------------------------------------------------------------------
@@ -124,7 +91,7 @@ def create_labels(sentences):
 
 def load_lm2011():
     """Loads the Loughran and McDonald dictionary from the precompiled JSON file"""
-    with open("lm2011_sentiment_re.json") as f:
+    with open(_DIR / "lm2011_sentiment_re.json") as f:
         data = json.load(f)
 
     flags = re.IGNORECASE | re.UNICODE
@@ -208,7 +175,6 @@ def create_output(sentences, labels, characteristics, pdfpage_sust_start=None, p
     lc = list(zip(labels, characteristics))
 
     output = {
-        'created_at': str(datetime.now()),
         'doc_all_pages': len(set(s[0] for s in sentences)),
         **agg_metrics(characteristics, 'doc_all'),
         **agg_metrics([c for l, c in lc if l != 'other'], 'doc_es'),
@@ -237,23 +203,18 @@ def create_output(sentences, labels, characteristics, pdfpage_sust_start=None, p
 # ----- Main --------------------------------------------------------------------------------------
 
 
-def main():
-
-    sentences = create_sentences(DOCUMENT_ID)
+def run(document_id: str, pdfpage_sust_start=None, pdfpage_sust_end=None) -> dict:
+    sentences = create_sentences(document_id)
     labels = create_labels(sentences)
     lm2011_compiled = load_lm2011()
     characteristics = create_textual_characteristics(lm2011_compiled, sentences)
+    return create_output(sentences, labels, characteristics, pdfpage_sust_start, pdfpage_sust_end)
 
-    output = create_output(
-        sentences, 
-        labels, 
-        characteristics, 
-        pdfpage_sust_start=PDFPAGE_SUST_START, 
-        pdfpage_sust_end=PDFPAGE_SUST_END
-    )
 
-    # Save output to documents table -> textual_characteristics
-    with open('output.json', 'w') as f:
+def main():
+    output = run(DOCUMENT_ID, pdfpage_sust_start=PDFPAGE_SUST_START, pdfpage_sust_end=PDFPAGE_SUST_END)
+
+    with open(_DIR / 'output.json', 'w') as f:
         json.dump(output, f, indent=4)
 
 
